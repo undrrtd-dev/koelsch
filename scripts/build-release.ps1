@@ -531,7 +531,7 @@ $rootFiles = @('koelsch.exe', 'koelsch-launcher.exe', 'LICENSE', 'README.md', 'C
 $subfolders = @{
     'linux' = '^((setup|run|common)\.sh|README\.md)$'
     'scripts' = '^get-runtimes\.ps1$'
-    'licenses' = '^(Archivo-OFL|D3D12MA-(LICENSE|NOTICES)|NIS-LICENSE|VI-Ultrawide-CREDITS)\.txt$'
+    'licenses' = '^(Archivo-OFL|D3D12MA-(LICENSE|NOTICES)|NIS-LICENSE|VI-Ultrawide-CREDITS|unifrakturcook-OFL)\.txt$'
     'shader-replace' = '^[0-9a-f]{16}\.(compute|pixel|vertex|mesh)\.(dxil|views|interface|cbvs|srvs|tsrvs|tuavs)$'
 }
 $copies = [ordered]@{
@@ -544,6 +544,7 @@ $copies = [ordered]@{
     'CHANGELOG.md' = 'CHANGELOG.md'
     'scripts/get-runtimes.ps1' = 'scripts\get-runtimes.ps1'
     'licenses/Archivo-OFL.txt' = 'crates\larp-overlay\assets\OFL.txt'
+    'licenses/unifrakturcook-OFL.txt' = 'launcher\src\fonts\unifrakturcook-OFL.txt'
     'licenses/D3D12MA-LICENSE.txt' = 'crates\larp-gpu\d3d12ma\LICENSE.txt'
     'licenses/D3D12MA-NOTICES.txt' = 'crates\larp-gpu\d3d12ma\NOTICES.txt'
     'licenses/NIS-LICENSE.txt' = 'crates\larp-gpu\src\nis\LICENSE.txt'

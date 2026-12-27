@@ -75,4 +75,6 @@ For a local build with uncommitted files, pass `-AllowDirty`. The release script
 
 KOELSCH is licensed under **GPL-3.0-or-later**. Third-party source keeps its upstream notices. Publish each binary release with equivalent access to the complete corresponding source for that exact build, at no additional charge. See [LICENSE](LICENSE).
 
+**UnifrakturCook**, by j. 'mach' wust and Peter Wiegel, provides the gothic wordmark font under the SIL Open Font License 1.1; the license ships as `licenses/unifrakturcook-OFL.txt` in release packages.
+
 KOELSCH is rebuilt on **VODKA v0.9.1** by skuza and contributors. The runtime and launcher contain work from VIctory, XCL, larp-more-better, LarpCeption, Frontier, VI-Ultrawide, MFG-Unlocker, VIrage and many other projects and contributors listed in the source history and file headers. Their licenses and notices remain in place.

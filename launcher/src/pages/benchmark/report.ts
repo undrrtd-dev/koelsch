@@ -30,14 +30,14 @@ function palette() {
   const style = getComputedStyle(document.documentElement)
   const token = (name: string, fallback: string) => style.getPropertyValue(name).trim() || fallback
   return {
-    bg: token('--bg', '#0c0b0a'),
-    raised: token('--bg-elevated', '#141210'),
-    surface: token('--surface', '#1c1917'),
-    border: token('--border', '#2a2522'),
-    fg: token('--fg', '#f5f2ee'),
-    muted: token('--fg-muted', '#a89f96'),
-    subtle: token('--fg-subtle', '#736a62'),
-    accent: token('--accent', '#f97316'),
+    bg: token('--bg', '#070b12'),
+    raised: token('--bg-elevated', '#0d141f'),
+    surface: token('--surface', '#141f2e'),
+    border: token('--border', '#22334a'),
+    fg: token('--fg', '#f4efe3'),
+    muted: token('--fg-muted', '#a9b7c9'),
+    subtle: token('--fg-subtle', '#74849a'),
+    accent: token('--accent', '#e8b04a'),
     display: token('--font-display', '"Segoe UI Variable Display", "Segoe UI", sans-serif'),
     sans: token('--font-sans', '"Segoe UI", sans-serif'),
   }

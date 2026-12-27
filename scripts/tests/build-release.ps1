@@ -53,6 +53,8 @@ try {
     }
     $archivoLicense = [IO.File]::ReadAllText((Join-Path $PSScriptRoot '../../crates/larp-overlay/assets/OFL.txt'))
     Set-FixtureFile 'crates/larp-overlay/assets/OFL.txt' $archivoLicense
+    $unifrakturLicense = [IO.File]::ReadAllText((Join-Path $PSScriptRoot '../../launcher/src/fonts/unifrakturcook-OFL.txt'))
+    Set-FixtureFile 'launcher/src/fonts/unifrakturcook-OFL.txt' $unifrakturLicense
     $nisLicense = [IO.File]::ReadAllText((Join-Path $PSScriptRoot '../../crates/larp-gpu/src/nis/LICENSE.txt'))
     Set-FixtureFile 'crates/larp-gpu/src/nis/LICENSE.txt' $nisLicense
     $package = 'name = "koelsch-launcher"' + "`n" + 'version = "1.2.3"'
@@ -360,6 +362,10 @@ public class ManifestFixture {
         try {
             if ($reader.ReadToEnd() -cne $archivoLicense) { throw 'Changed standalone Archivo license.' }
         } finally { $reader.Dispose() }
+        $reader = [IO.StreamReader]::new($archive.GetEntry('licenses/unifrakturcook-OFL.txt').Open())
+        try {
+            if ($reader.ReadToEnd() -cne $unifrakturLicense) { throw 'Changed standalone UnifrakturCook license.' }
+        } finally { $reader.Dispose() }
         $reader = [IO.StreamReader]::new($archive.GetEntry('licenses/NIS-LICENSE.txt').Open())
         try {
             if ($reader.ReadToEnd() -cne $nisLicense) { throw 'Changed standalone NIS license.' }
@@ -417,6 +423,7 @@ public class ManifestFixture {
     $entries = @(python -B -c "import sys, tarfile; print(*tarfile.open(sys.argv[1]).getnames(), sep='\n')" $linuxArchive)
     if ($LASTEXITCODE -or 'koelsch/koelsch-launcher' -notin $entries -or
         'koelsch/licenses/Archivo-OFL.txt' -notin $entries -or
+        'koelsch/licenses/unifrakturcook-OFL.txt' -notin $entries -or
         'koelsch/licenses/NIS-LICENSE.txt' -notin $entries -or
         @($entries -like '*launcher*').Count -ne 1 -or @($entries -like '*.py').Count -ne 0 -or
         (Compare-Object @($expected | ForEach-Object { "koelsch/$_" }) @($entries -like 'koelsch/shader-replace/*.*'))) {
