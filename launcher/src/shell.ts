@@ -72,7 +72,7 @@ import { getCurrentWindow } from '@tauri-apps/api/window'
 
 const pages: Record<Tab, { label: string; icon: string; page: Page }> = {
   Play: { label: 'Play', icon: icons.play, page: playPage },
-  Library: { label: 'Library', icon: icons.folder, page: (typeof libraryPage === 'function' ? libraryPage : { render: () => '' }) as Page },
+  Library: { label: 'Library', icon: icons.folder, page: libraryPage },
   Settings: { label: 'Settings', icon: icons.settings, page: settingsPage },
   Benchmark: { label: 'Benchmark', icon: icons.benchmark, page: benchmarkPage },
   Saves: { label: 'Saves', icon: icons.folder, page: savesPage },

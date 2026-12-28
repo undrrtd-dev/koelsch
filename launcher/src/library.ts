@@ -525,7 +525,8 @@ function copyForPath(path: string | undefined): GameCopy | undefined {
 
 function wireLibrary(): void {
   const page = document.querySelector<HTMLElement>('.library-page')
-  if (!page) return
+  if (!page || page.dataset.wired) return
+  page.dataset.wired = 'true'
   page.addEventListener('click', event => {
     const target = event.target as HTMLElement
     const levelBtn = target.closest<HTMLButtonElement>('[data-lib-level]')

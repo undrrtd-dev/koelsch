@@ -46,7 +46,7 @@ function fixture() {
     esc: String, tx: String, document: { querySelector: () => ({ focus: () => calls.push('focus row') }) },
     boot: { platform: { actions: ['benchmark'] } },
     tab: 'Play', icons: {}, canvas, pane, calls,
-    playPage: page('play'), settingsPage: page('settings'), benchmarkPage: page('benchmark'), savesPage: page('saves'),
+    playPage: page('play'), libraryPage: page('library'), settingsPage: page('settings'), benchmarkPage: page('benchmark'), savesPage: page('saves'),
     modsPage: page('mods'), systemPage: page('system'), logsPage: page('logs'),
     pathStates: { dataDir: { state: 'ok' } },
     el(id) {
@@ -72,6 +72,13 @@ function fixture() {
   for (const id of ids) assert.equal(state.normalizeTab(id), id)
   return state
 }
+
+test('Library opens the real library page', () => {
+  const s = fixture()
+  s.selectTab('Library')
+  assert.equal(s.tab, 'Library')
+  assert.equal(s.pane.innerHTML, 'library')
+})
 
 test('Benchmark is a Windows-only section of System and falls back to Health', () => {
   const s = fixture()
