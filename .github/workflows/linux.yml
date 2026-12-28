@@ -39,6 +39,8 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - name: Test release packaging with temporary files
+        run: pwsh -NoProfile -File scripts/tests/build-release.ps1
       - name: Check shell scripts
         run: |
           for script in linux/*.sh linux/tests/*.sh; do bash -n "$script"; done

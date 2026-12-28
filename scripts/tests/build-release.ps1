@@ -1,5 +1,19 @@
-# Run with Windows PowerShell and Python 3.10+. No Cargo, DXC, NSIS or network required.
+# Run with PowerShell (Windows or Linux) and Python 3.10+. No Cargo, DXC, NSIS or network required.
 $ErrorActionPreference = 'Stop'
+$windowsHost = [Environment]::OSVersion.Platform -eq [System.PlatformID]::Win32NT
+$chmodExe = if ($windowsHost) { $null } else { (Get-Command chmod -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source }
+$gitCommand = @('git.exe', 'git') | ForEach-Object {
+    Get-Command -Name $_ -CommandType Application -ErrorAction SilentlyContinue
+} | Select-Object -First 1
+if (-not $gitCommand) { throw 'Git was not found.' }
+$gitExe = $gitCommand.Source
+$pythonCommand = @('python', 'python3') | ForEach-Object {
+    Get-Command -Name $_ -CommandType Application -ErrorAction SilentlyContinue
+} | Select-Object -First 1
+if (-not $pythonCommand) { throw 'Python 3.10+ was not found.' }
+$pythonExe = $pythonCommand.Source
+$oldWine = $env:WINE
+$oldWineLog = $env:KOELSCH_TEST_WINE_LOG
 $temp = [IO.Path]::GetTempPath()
 $fixture = Join-Path $temp ('koelsch-package-[local]-' + [guid]::NewGuid().ToString('N'))
 $packager = Join-Path $fixture 'scripts\build-release.ps1'
@@ -13,13 +27,19 @@ function Set-FixtureFile([string]$Name, [string]$Content) {
     [IO.File]::WriteAllText($path, $Content)
 }
 
+function Set-Executable([string]$Path) {
+    if ($windowsHost) { return }
+    & $chmodExe +x -- $Path
+    if ($LASTEXITCODE -ne 0) { throw "chmod failed for '$Path'." }
+}
+
 # No commits needed. Leave status to Git so the test exercises its real porcelain output.
 function git {
     if ($args[2] -eq 'rev-parse') {
         $global:LASTEXITCODE = 0
         return 'a' * 40
     }
-    & git.exe @args
+    & $gitExe @args
 }
 
 function Assert-MirrorFailure([string]$Pattern) {
@@ -133,7 +153,7 @@ try {
     $elf = [byte[]]($header + [Text.Encoding]::ASCII.GetBytes($stamp))
     [IO.File]::WriteAllBytes($native, $elf)
     $linuxBuild = @{ LinuxLauncher = $native; LinuxLauncherSha256 = (Get-FileHash -LiteralPath $native).Hash }
-    & git.exe init --quiet $fixture
+    & $gitExe init --quiet $fixture
     if ($LASTEXITCODE) { throw 'Fixture git init failed.' }
     # Ignore only the baseline files and outputs. New inputs must remain visible.
     $baseline = Get-ChildItem -LiteralPath $fixture -Recurse -File |
@@ -143,6 +163,13 @@ try {
     Set-FixtureFile 'dist/KOELSCH-Setup.exe' 'old installer'
     Set-FixtureFile 'dist/koelsch-win64.zip' 'old zip'
     Set-FixtureFile 'dist/koelsch-win64/README.md' 'old folder'
+    if (-not $windowsHost) {
+        $fakeWine = Join-Path $fixture 'dist\fake-wine'
+        [IO.File]::WriteAllText($fakeWine, "#!/bin/sh`nprintf '%s\n' `"`$@`" >> `"`$KOELSCH_TEST_WINE_LOG`"`nexec `"`$@`"`n")
+        Set-Executable $fakeWine
+        $env:KOELSCH_TEST_WINE_LOG = Join-Path $fixture 'dist\wine.log'
+        $env:WINE = $fakeWine
+    }
     $setup = Join-Path $fixture 'dist\KOELSCH-Setup.exe'
     $zip = Join-Path $fixture 'dist\koelsch-win64.zip'
     # A missing installer tool must be diagnosed before checking an absent
@@ -174,9 +201,10 @@ try {
     try {
         [Environment]::SetEnvironmentVariable($sentinel, 'restore-me')
         [IO.File]::Delete($runtimePath)
-        Push-Location -LiteralPath (Split-Path -Parent $runtimePath)
-        try {
-            Add-Type -OutputAssembly 'ManifestFixture.exe' -OutputType ConsoleApplication -TypeDefinition @'
+        if ($windowsHost) {
+            Push-Location -LiteralPath (Split-Path -Parent $runtimePath)
+            try {
+                Add-Type -OutputAssembly 'ManifestFixture.exe' -OutputType ConsoleApplication -TypeDefinition @'
 public class ManifestFixture {
     public static int Main(string[] args) {
         if (args.Length == 2 && args[0] == "show") {
@@ -197,20 +225,73 @@ public class ManifestFixture {
     }
 }
 '@
-        } finally { Pop-Location }
-        [IO.File]::AppendAllText($runtimePath, $id)
+            } finally { Pop-Location }
+            [IO.File]::AppendAllText($runtimePath, $id)
+        } else {
+            [IO.File]::WriteAllText($runtimePath, (@'
+#!/bin/sh
+if [ "$#" -eq 2 ] && [ "$1" = "show" ]; then
+  if [ ! -f "$2" ]; then exit 24; fi
+  if [ "${0#*stable-x86_64}" != "$0" ]; then
+    IFS= read -r line < "$2" || :
+    if [ "$line" = "profile" ]; then
+      printf 'Total functions: 123\n'
+      exit 0
+    fi
+  fi
+  printf 'error: %s: unsupported instrumentation profile format version\n' "$2" >&2
+  exit 25
+fi
+if [ "$#" -eq 1 ] && [ "$1" = "shader-key" ]; then
+  while IFS= read -r line; do
+    case "$line" in
+      "export LARP_"*|"declare -x LARP_"*) exit 22 ;;
+    esac
+  done <<EOF
+$(export -p)
+EOF
+  printf 'Fixture runtime log\n' >&2
+  if [ -f dist/valid-key ]; then exit 0; else exit 23; fi
+fi
+exit 21
+'@ -replace "`r`n", "`n") + "`n# $id`n")
+            Set-Executable $runtimePath
+        }
         Assert-PackageFailure 'shader-key failed \(exit 23\).*manifest is stale.*Regenerate' @{} 2>&1 | Out-Null
+        if (-not $windowsHost) {
+            $wineCalls = @(Get-Content -LiteralPath (Join-Path $fixture 'dist\wine.log') -ErrorAction SilentlyContinue)
+            if ($wineCalls -notcontains 'shader-key' -or -not ($wineCalls | Where-Object { $_ -like '*ManifestFixture.exe' })) {
+                throw "Shader-key check did not run through Wine: $wineCalls"
+            }
+        }
         if ([Environment]::GetEnvironmentVariable($sentinel) -ne 'restore-me') { throw 'Lost LARP environment.' }
         if ([IO.File]::ReadAllText($zip) -ne 'old zip') { throw 'Published zip with stale manifest.' }
 
         # Exercise the fresh build up to the same gate, entirely offline.
         & {
             $bin = Join-Path $fixture 'dist\tools'
-            Set-FixtureFile 'dist/tools/dxc.cmd' '@exit /b 0'
-            function Set-Runner([string]$Name, [int]$ExitCode) {
-                $probe = '@>> "%~dp0ui.log" echo %* %CI% %COREPACK_ENABLE_DOWNLOAD_PROMPT%'
-                Set-FixtureFile "dist/tools/$Name.cmd" "$probe`r`n@exit /b $ExitCode"
+            if ($windowsHost) {
+                $dxcName = 'dxc.cmd'
+                $dxcSource = '@exit /b 0'
+                function Set-Runner([string]$Name, [int]$ExitCode) {
+                    $probe = '@>> "%~dp0ui.log" echo %* %CI% %COREPACK_ENABLE_DOWNLOAD_PROMPT%'
+                    Set-FixtureFile "dist/tools/$Name.cmd" "$probe`r`n@exit /b $ExitCode"
+                }
+            } else {
+                $dxcName = 'dxc'
+                $dxcSource = "#!/bin/sh`nexit 0`n"
+                function Set-Runner([string]$Name, [int]$ExitCode) {
+                    $probe = "#!/bin/sh`n" +
+                        "printf '%s %s %s\n' `"`$*`" `"`$CI`" `"`$COREPACK_ENABLE_DOWNLOAD_PROMPT`" >> `"`${0%/*}/ui.log`"`n" +
+                        "exit $ExitCode`n"
+                    $path = Join-Path $bin $Name
+                    [IO.File]::WriteAllText($path, $probe)
+                    Set-Executable $path
+                }
             }
+            $dxcPath = Join-Path $bin $dxcName
+            Set-FixtureFile "dist/tools/$dxcName" $dxcSource
+            Set-Executable $dxcPath
             $uiLog = Join-Path $bin 'ui.log'
             $calls = [Collections.Generic.List[string]]::new()
             function cargo {
@@ -240,7 +321,7 @@ public class ManifestFixture {
             Push-Location -LiteralPath $bin
             try {
                 $env:PATH = $bin
-                $env:DXC = 'dxc.cmd'
+                $env:DXC = $dxcName
                 Set-Runner pnpm 1
                 Set-Runner corepack 1
                 Set-FixtureFile 'dist/tools/merged data.profdata' 'profile'
@@ -249,7 +330,9 @@ public class ManifestFixture {
                 foreach ($root in $pinned, $stable) {
                     $toolDir = Join-Path $root 'lib\rustlib\x86_64-pc-windows-msvc\bin'
                     [void][IO.Directory]::CreateDirectory($toolDir)
-                    [IO.File]::Copy($runtimePath, (Join-Path $toolDir 'llvm-profdata.exe'))
+                    $toolCopy = Join-Path $toolDir 'llvm-profdata.exe'
+                    [IO.File]::Copy($runtimePath, $toolCopy)
+                    Set-Executable $toolCopy
                 }
                 $diagnostic = '(?s)1\.98\.1.*rustc 1\.98\.1 \(fixture\).*error: .*merged data\.profdata: ' +
                     'unsupported instrumentation profile format version.*Re-run with -Toolchain stable$'
@@ -283,8 +366,18 @@ public class ManifestFixture {
                     $path = (Join-Path $bin $profileName).Replace('\', '/')
                     $flags = @('-C', 'target-cpu=x86-64-v3', '-C', "profile-use=$path")
                     $expected = if ($path -match '\s') { '|' + ($flags -join [char]31) } else { ($flags -join ' ') + '|' }
-                    if ($calls.Count -ne 2 -or $calls[0] -cne "+stable build --release --locked -p larp --target x86_64-pc-windows-msvc|$expected" -or
-                        $calls[1] -cne 'build --release --locked||') { throw "Unexpected Cargo calls: $calls" }
+                    $runtimeCommand = if ($windowsHost) {
+                        '+stable build --release --locked -p larp --target x86_64-pc-windows-msvc'
+                    } else {
+                        '+stable xwin build --release --locked -p larp --target x86_64-pc-windows-msvc'
+                    }
+                    $launcherCommand = if ($windowsHost) {
+                        'build --release --locked||'
+                    } else {
+                        'xwin build --release --locked --target x86_64-pc-windows-msvc||'
+                    }
+                    if ($calls.Count -ne 2 -or $calls[0] -cne "$runtimeCommand|$expected" -or
+                        $calls[1] -cne $launcherCommand) { throw "Unexpected Cargo calls: $calls" }
                     if ($record.Count -ne 2 -or $record[0] -cne 'Verified PGO profile with stable (123 functions).') {
                         throw "Unexpected PGO verification or runtime input record: $record"
                     }
@@ -311,8 +404,14 @@ public class ManifestFixture {
         }
         # A successful check with redirected stderr must reach the next gate.
         Set-FixtureFile 'dist/valid-key' 'ok'
-        $handle = [IO.File]::Open($setup, 'Open', 'Read', 'None')
-        try { Assert-PackageFailure 'KOELSCH-Setup\.exe' @{} 2>&1 | Out-Null } finally { $handle.Dispose() }
+        if ($windowsHost) {
+            $handle = [IO.File]::Open($setup, 'Open', 'Read', 'None')
+            try { Assert-PackageFailure 'KOELSCH-Setup\.exe' @{} 2>&1 | Out-Null } finally { $handle.Dispose() }
+        } else {
+            [IO.File]::Delete($setup)
+            Set-FixtureFile 'dist/KOELSCH-Setup.exe/keep' 'blocked installer path'
+            Assert-PackageFailure 'KOELSCH-Setup\.exe' @{} 2>&1 | Out-Null
+        }
     } finally {
         Remove-Item -LiteralPath "Env:$sentinel" -ErrorAction SilentlyContinue
         Set-FixtureFile $runtime $id
@@ -327,6 +426,7 @@ public class ManifestFixture {
     if ([IO.File]::ReadAllText((Join-Path $fixture 'dist\koelsch-win64\README.md')) -ne 'old folder') {
         throw 'Did not restore the previous folder with locked installer.'
     }
+    if (-not $windowsHost) { Remove-Item -LiteralPath $setup -Recurse -Force }
     & {
         # Dot-source only the fixture copy, in an isolated scope, to exercise
         # the real environment helper without invoking cargo, pnpm or NSIS.
@@ -420,7 +520,7 @@ public class ManifestFixture {
     if (Compare-Object $expectedSums $sums) { throw "Incorrect combined sums: $sums" }
     $assets = @(& $mirror @mirrorArgs)
     if (Compare-Object @('koelsch-win64.zip', $linuxName, 'SHA256SUMS.txt') $assets) { throw "Unexpected combined assets: $assets" }
-    $entries = @(python -B -c "import sys, tarfile; print(*tarfile.open(sys.argv[1]).getnames(), sep='\n')" $linuxArchive)
+    $entries = @(& $pythonExe -B -c "import sys, tarfile; print(*tarfile.open(sys.argv[1]).getnames(), sep='\n')" $linuxArchive)
     if ($LASTEXITCODE -or 'koelsch/koelsch-launcher' -notin $entries -or
         'koelsch/licenses/Archivo-OFL.txt' -notin $entries -or
         'koelsch/licenses/unifrakturcook-OFL.txt' -notin $entries -or
@@ -479,8 +579,54 @@ public class ManifestFixture {
     Set-FixtureFile "target/$odName" ('2' * 32)
     Set-FixtureShaderPackHash ''
     & $packager -TargetDir $target -SkipBuild -SkipInstaller -SkipManifestCheck -AllowDirty
+    if (-not $windowsHost) {
+        $mk = Join-Path $fixture 'dist\fake-makensis'
+        $mkLog = Join-Path $fixture 'dist\makensis.log'
+        [IO.File]::WriteAllText($mk, (@'
+#!/bin/sh
+out=
+for a in "$@"; do
+  printf '%s\n' "$a" >> "$KOELSCH_TEST_MAKENSIS_LOG"
+  case "$a" in
+    -DOUTFILE=*) out="${a#-DOUTFILE=}" ;;
+  esac
+done
+[ -n "$out" ] || exit 2
+dd if=/dev/zero of="$out" bs=1024 count=1025 2>/dev/null || exit 3
+'@ -replace "`r`n", "`n"))
+        Set-Executable $mk
+        Remove-Item -LiteralPath $mkLog -ErrorAction SilentlyContinue
+        $oldMk = $env:MAKENSIS
+        $oldMkLog = $env:KOELSCH_TEST_MAKENSIS_LOG
+        try {
+            $env:MAKENSIS = $mk
+            $env:KOELSCH_TEST_MAKENSIS_LOG = $mkLog
+            & $packager -TargetDir $target -SkipBuild -SkipManifestCheck -AllowDirty
+        } finally {
+            if ($null -eq $oldMk) { Remove-Item -LiteralPath Env:MAKENSIS -ErrorAction SilentlyContinue } else { $env:MAKENSIS = $oldMk }
+            if ($null -eq $oldMkLog) { Remove-Item -LiteralPath Env:KOELSCH_TEST_MAKENSIS_LOG -ErrorAction SilentlyContinue } else { $env:KOELSCH_TEST_MAKENSIS_LOG = $oldMkLog }
+        }
+        $mkArgs = @(Get-Content -LiteralPath $mkLog)
+        if ($mkArgs.Count -lt 7 -or $mkArgs[0] -cne '-V2') { throw "Unexpected makensis arguments: $mkArgs" }
+        foreach ($expectedArg in '-DVERSION=1.2.3', '-DPAYLOAD=', '-DICON=', '-DOUTFILE=', '-DUNINSTALL_FILES=') {
+            if (-not ($mkArgs | Where-Object { $_.StartsWith($expectedArg, [StringComparison]::Ordinal) })) {
+                throw "Missing makensis argument $expectedArg`: $mkArgs"
+            }
+        }
+        if ($mkArgs.Count -lt 2 -or @($mkArgs[0..($mkArgs.Count - 2)] | Where-Object { $_.StartsWith('/') }).Count) {
+            throw "makensis received slash switches: $mkArgs"
+        }
+        if ($mkArgs[-1] -notlike '*.nsi') { throw "Missing NSIS script: $mkArgs" }
+        if (-not (Test-Path -LiteralPath (Join-Path $fixture 'dist\KOELSCH-Setup.exe') -PathType Leaf)) {
+            throw 'Fake makensis did not produce an installer.'
+        }
+    }
+    $leftovers = @(Get-ChildItem -LiteralPath (Join-Path $fixture 'dist') -Force -Filter '.release-*.part' -ErrorAction SilentlyContinue)
+    if ($leftovers.Count) { throw "Staging folders left behind: $($leftovers.FullName -join ', ')" }
     Write-Host 'Release packaging checks passed.'
 } finally {
+    if ($null -eq $oldWine) { Remove-Item -LiteralPath Env:WINE -ErrorAction SilentlyContinue } else { $env:WINE = $oldWine }
+    if ($null -eq $oldWineLog) { Remove-Item -LiteralPath Env:KOELSCH_TEST_WINE_LOG -ErrorAction SilentlyContinue } else { $env:KOELSCH_TEST_WINE_LOG = $oldWineLog }
     if ((Test-Path -LiteralPath $fixture) -and (Resolve-Path -LiteralPath $fixture).ProviderPath -eq $fixture -and
         $fixture.StartsWith($temp, [StringComparison]::OrdinalIgnoreCase)) {
         Remove-Item -LiteralPath $fixture -Recurse -Force

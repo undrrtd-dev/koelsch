@@ -56,6 +56,7 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+$windowsHost = [Environment]::OSVersion.Platform -eq [System.PlatformID]::Win32NT
 if ($Help) {
     Get-Help $PSCommandPath -Detailed
     return
@@ -157,22 +158,26 @@ function Find-Dxc {
         return $command.Source
     }
 
-    $kits = Join-Path ${env:ProgramFiles(x86)} 'Windows Kits\10\bin'
-    foreach ($root in @($kits, 'C:\VulkanSDK')) {
-        $relativeDxc = if ($root -eq $kits) { 'x64\dxc.exe' } else { 'Bin\dxc.exe' }
-        $versions = Get-ChildItem -LiteralPath $root -Directory -ErrorAction SilentlyContinue |
-            Where-Object Name -Match '^\d+\.\d+(\.\d+){0,2}$' |
-            Sort-Object { [version]$_.Name } -Descending
-        foreach ($version in $versions) {
-            $candidate = Join-Path $version.FullName $relativeDxc
-            if (Test-Path -LiteralPath $candidate -PathType Leaf) { return $candidate }
+    if ($windowsHost) {
+        $kits = Join-Path ${env:ProgramFiles(x86)} 'Windows Kits\10\bin'
+        foreach ($root in @($kits, 'C:\VulkanSDK')) {
+            $relativeDxc = if ($root -eq $kits) { 'x64\dxc.exe' } else { 'Bin\dxc.exe' }
+            $versions = Get-ChildItem -LiteralPath $root -Directory -ErrorAction SilentlyContinue |
+                Where-Object Name -Match '^\d+\.\d+(\.\d+){0,2}$' |
+                Sort-Object { [version]$_.Name } -Descending
+            foreach ($version in $versions) {
+                $candidate = Join-Path $version.FullName $relativeDxc
+                if (Test-Path -LiteralPath $candidate -PathType Leaf) { return $candidate }
+            }
         }
     }
 
-    $command = Get-Command -Name dxc.exe -CommandType Application -ErrorAction SilentlyContinue |
-        Select-Object -First 1
-    if ($command) { return $command.Source }
-    throw 'DXC could not be found. Install the Windows or Vulkan SDK, or set DXC to dxc.exe.'
+    foreach ($name in 'dxc.exe', 'dxc') {
+        $command = Get-Command -Name $name -CommandType Application -ErrorAction SilentlyContinue |
+            Select-Object -First 1
+        if ($command) { return $command.Source }
+    }
+    throw 'DXC could not be found. Install the Windows or Vulkan SDK, or set DXC to the compiler.'
 }
 
 function Find-Makensis {
@@ -182,16 +187,35 @@ function Find-Makensis {
         if (-not $command) { throw "MAKENSIS points to '$env:MAKENSIS', which could not be found." }
         return $command.Source
     }
-    $command = Get-Command -Name makensis.exe -CommandType Application -ErrorAction SilentlyContinue |
-        Select-Object -First 1
-    if ($command) { return $command.Source }
-    foreach ($candidate in @(
-        (Join-Path ${env:ProgramFiles(x86)} 'NSIS\makensis.exe'),
-        (Join-Path $env:ProgramFiles 'NSIS\makensis.exe')
-    )) {
-        if ($candidate -and (Test-Path -LiteralPath $candidate -PathType Leaf)) { return $candidate }
+    foreach ($name in 'makensis.exe', 'makensis') {
+        $command = Get-Command -Name $name -CommandType Application -ErrorAction SilentlyContinue |
+            Select-Object -First 1
+        if ($command) { return $command.Source }
     }
-    throw 'NSIS makensis.exe could not be found. Install NSIS, set MAKENSIS, or pass -SkipInstaller.'
+    if ($windowsHost) {
+        foreach ($candidate in @(
+            (Join-Path ${env:ProgramFiles(x86)} 'NSIS\makensis.exe'),
+            (Join-Path $env:ProgramFiles 'NSIS\makensis.exe')
+        )) {
+            if ($candidate -and (Test-Path -LiteralPath $candidate -PathType Leaf)) { return $candidate }
+        }
+    }
+    throw 'NSIS makensis could not be found. Install NSIS, set MAKENSIS, or pass -SkipInstaller.'
+}
+
+function Find-Wine {
+    if ($env:WINE) {
+        $command = Get-Command -Name $env:WINE -CommandType Application -ErrorAction SilentlyContinue |
+            Select-Object -First 1
+        if (-not $command) { throw "WINE points to '$env:WINE', which could not be found." }
+        return $command.Source
+    }
+    foreach ($name in 'wine', 'wine64') {
+        $command = Get-Command -Name $name -CommandType Application -ErrorAction SilentlyContinue |
+            Select-Object -First 1
+        if ($command) { return $command.Source }
+    }
+    throw 'Wine could not be found. Install Wine or set WINE to its executable.'
 }
 
 # The build IDs (`VODKA-BUILD-ID:<commit12>-<yyyyMMddHHmmss>;`) found in an executable's bytes.
@@ -304,18 +328,29 @@ if ($WithLinux) {
     if ((Get-FileHash -LiteralPath $LinuxLauncher -Algorithm SHA256).Hash -ne $LinuxLauncherSha256) {
         throw 'Linux launcher SHA-256 mismatch.'
     }
-    $python = Get-Command python -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+    $python = $null
+    foreach ($name in 'python', 'python3') {
+        $candidate = Get-Command -Name $name -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+        if (-not $candidate) { continue }
+        & $candidate.Source -B -c 'import sys; sys.exit(sys.version_info < (3, 10))' 2>$null
+        if ($LASTEXITCODE -eq 0) { $python = $candidate.Source; break }
+    }
     if (-not $python) { throw 'Packaging with -WithLinux requires Python 3.10+ on PATH.' }
-    & $python.Source -B -c 'import sys; sys.exit(sys.version_info < (3, 10))'
-    if ($LASTEXITCODE -ne 0) { throw 'Packaging with -WithLinux requires Python 3.10+ on PATH.' }
     $linuxPackager = Join-Path $repo 'linux\package.py'
     if (-not (Test-Path -LiteralPath $linuxPackager -PathType Leaf)) {
         throw "Missing Linux packaging input '$linuxPackager'."
     }
 }
 
+$wine = if (-not $windowsHost -and -not $SkipManifestCheck) { Find-Wine } else { $null }
 $exe = Join-Path $TargetDir "$targetTriple\release\koelsch.exe"
+# cargo-xwin puts target-triple builds in a triple subfolder. Accept an existing
+# non-triple launcher too, for -SkipBuild packaging of earlier Linux builds.
 $launcherExe = Join-Path $launcherTargetDir 'release\koelsch-launcher.exe'
+if (-not $windowsHost) {
+    $crossLauncherExe = Join-Path $launcherTargetDir "$targetTriple\release\koelsch-launcher.exe"
+    if (Test-Path -LiteralPath $crossLauncherExe -PathType Leaf) { $launcherExe = $crossLauncherExe }
+}
 
 if ($SkipBuild) {
     foreach ($path in @($exe, $launcherExe)) {
@@ -384,7 +419,11 @@ if ($SkipBuild) {
         $inputs.pgoProfdata = $profileArgument
         $inputs.pgoProfdataSha256 = (Get-FileHash -LiteralPath $profilePath -Algorithm SHA256).Hash.ToLowerInvariant()
     }
-    Invoke-Build $repo $runtimeEnv { cargo @selector build --release --locked -p larp --target $targetTriple }
+    if ($windowsHost) {
+        Invoke-Build $repo $runtimeEnv { cargo @selector build --release --locked -p larp --target $targetTriple }
+    } else {
+        Invoke-Build $repo $runtimeEnv { cargo @selector xwin build --release --locked -p larp --target $targetTriple }
+    }
     if ($PgoProfdata -and (Get-FileHash -LiteralPath $profilePath -Algorithm SHA256).Hash -ne $inputs.pgoProfdataSha256) {
         throw 'PGO profile changed during the runtime build.'
     }
@@ -393,12 +432,17 @@ if ($SkipBuild) {
     }
 
     # Embed the web UI built above.
-    Invoke-Build (Join-Path $launcherDir 'src-tauri') @{
+    $launcherEnv = @{
         RUSTFLAGS = $null
         CARGO_ENCODED_RUSTFLAGS = $null
         CARGO_TARGET_DIR = $launcherTargetDir
         VODKA_BUILD_ID = $buildId
-    } { cargo build --release --locked }
+    }
+    if ($windowsHost) {
+        Invoke-Build (Join-Path $launcherDir 'src-tauri') $launcherEnv { cargo build --release --locked }
+    } else {
+        Invoke-Build (Join-Path $launcherDir 'src-tauri') $launcherEnv { cargo xwin build --release --locked --target $targetTriple }
+    }
 }
 
 Assert-BuildId 'koelsch.exe' ([IO.File]::ReadAllBytes($exe)) $buildId
@@ -409,7 +453,11 @@ if (-not $SkipManifestCheck) {
     }
     Invoke-Build $repo $cleanEnv {
         $PSNativeCommandUseErrorActionPreference = $false
-        & $exe shader-key
+        if ($windowsHost) {
+            & $exe shader-key
+        } else {
+            & $wine $exe shader-key
+        }
         if ($LASTEXITCODE -ne 0) {
             throw "koelsch.exe shader-key failed (exit $LASTEXITCODE). The embedded translation manifest is stale or invalid. Regenerate it with shader-manifest and rebuild koelsch.exe before packaging."
         }
@@ -665,7 +713,7 @@ try {
         }
         Set-Content -LiteralPath $uninstallFiles -Value $deletes -Encoding ascii
         Invoke-Build $repo @{} {
-            & $makensis /V2 "/DVERSION=$version" "/DPAYLOAD=$payload" "/DICON=$icon" "/DOUTFILE=$setup" "/DUNINSTALL_FILES=$uninstallFiles" $nsi
+            & $makensis -V2 "-DVERSION=$version" "-DPAYLOAD=$payload" "-DICON=$icon" "-DOUTFILE=$setup" "-DUNINSTALL_FILES=$uninstallFiles" $nsi
         }
         if (-not (Test-Path -LiteralPath $setup -PathType Leaf) -or (Get-Item -LiteralPath $setup).Length -lt 1MB) {
             throw "NSIS installer '$setup' is missing or unexpectedly small."
@@ -677,7 +725,7 @@ try {
     if ($WithLinux) {
         $linuxArchive = Join-Path $stage $linuxName
         Invoke-Build $repo @{} {
-            & $python.Source -B $linuxPackager $payload $linuxArchive --native $LinuxLauncher --sha256 $LinuxLauncherSha256 --commit $commit --version $version --build-id $buildId
+            & $python -B $linuxPackager $payload $linuxArchive --native $LinuxLauncher --sha256 $LinuxLauncherSha256 --commit $commit --version $version --build-id $buildId
         }
         if (-not (Test-Path -LiteralPath $linuxArchive -PathType Leaf) -or (Get-Item -LiteralPath $linuxArchive).Length -eq 0) {
             throw "Linux archive '$linuxArchive' is missing or empty."
@@ -713,7 +761,9 @@ try {
         Write-Warning "The previous release folder is still at '$backup'."
     } elseif (Test-Path -LiteralPath $stage -PathType Container) {
         $resolvedStage = (Resolve-Path -LiteralPath $stage).ProviderPath
-        if ($resolvedStage -eq $stage -and $resolvedStage.StartsWith("$dist\", [StringComparison]::OrdinalIgnoreCase)) {
+        $distRoot = $dist.TrimEnd([char[]]@('\', '/'))
+        $comparison = if ($windowsHost) { [StringComparison]::OrdinalIgnoreCase } else { [StringComparison]::Ordinal }
+        if ($resolvedStage -eq $stage -and $resolvedStage.StartsWith($distRoot + [IO.Path]::DirectorySeparatorChar, $comparison)) {
             Remove-Item -LiteralPath $resolvedStage -Recurse -Force
         }
     }
